@@ -14,7 +14,7 @@ from dateutil import parser as date_parser
 
 load_dotenv()
 
-app = FastAPI(title="Kerala Infrastructure Monitoring API")
+app = FastAPI(title="India News Monitoring API")
 
 # CORS middleware
 app.add_middleware(
@@ -47,6 +47,20 @@ def save_cache():
 # Initialize cache on startup
 load_cache()
 
+# RSS Feed URLs
+RSS_FEEDS = [
+    {
+        "url": "https://www.onmanorama.com/kerala.feeds.onmrss.xml",
+        "name": "Onmanorama Kerala",
+        "source": "onmanorama"
+    },
+    {
+        "url": "https://feeds.feedburner.com/ndtvnews-cities-news",
+        "name": "NDTV Cities News",
+        "source": "ndtv"
+    }
+]
+
 # Models
 class NewsItem(BaseModel):
     title: str
@@ -56,6 +70,7 @@ class NewsItem(BaseModel):
     link: str
     pubDate: str
     category: str  # "infrastructure" or "social"
+    source: str  # RSS feed source name
 
 class RSSItem(BaseModel):
     title: str
@@ -75,6 +90,18 @@ class AnalyzeResponse(BaseModel):
 def get_cache_key(text: str) -> str:
     """Generate cache key from text"""
     return hashlib.md5(text.encode()).hexdigest()
+
+async def fetch_rss_feed(feed_url: str) -> list:
+    """Fetch and parse an RSS feed, return list of entries"""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(feed_url)
+            response.raise_for_status()
+            feed = feedparser.parse(response.text)
+            return feed.entries
+    except Exception as e:
+        print(f"Error fetching RSS feed {feed_url}: {str(e)}")
+        return []
 
 def extract_json_from_text(text: str) -> dict:
     """Extract JSON object from text, handling various formats"""
@@ -134,7 +161,7 @@ async def analyze_with_grok(description: str) -> dict:
         return cache[cache_key]
     
     # Prepare prompt
-    prompt = f"""Analyze the following news article from Kerala and classify it into one of two categories:
+    prompt = f"""Analyze the following news article from India (could be from Kerala, Delhi, Mumbai, or other cities) and classify it into one of two categories:
 
 1. INFRASTRUCTURE: Public infrastructure issues (roads, bridges, buildings, water supply, electricity, transportation, public facilities, etc.)
 2. SOCIAL: Social issues, events, politics, culture, education, health, crime, protests, celebrations, or other non-infrastructure topics
@@ -142,13 +169,13 @@ async def analyze_with_grok(description: str) -> dict:
 For INFRASTRUCTURE articles, extract:
 - A brief summary of the infrastructure issue (2-3 sentences)
 - Severity level: Low (minor issues, maintenance), Medium (significant problems, delays), or High (safety hazards, collapses, major failures)
-- Location mentioned: district, city, or area name in Kerala
+- Location mentioned: district, city, or area name (could be anywhere in India: Delhi, Mumbai, Kerala, etc.)
 - Category: "infrastructure"
 
 For SOCIAL articles, extract:
 - A brief summary of the social issue or event (2-3 sentences)
 - Severity level: Low (routine events, normal news), Medium (significant events, controversies), or High (critical events, emergencies, major incidents)
-- Location mentioned: district, city, or area name in Kerala
+- Location mentioned: district, city, or area name (could be anywhere in India: Delhi, Mumbai, Kerala, etc.)
 - Category: "social"
 
 Article: {description}
@@ -289,57 +316,46 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
 
 @app.get("/")
 async def root():
-    return {"message": "Kerala Infrastructure Monitoring API"}
+    return {"message": "India News Monitoring API", "feeds": [f["name"] for f in RSS_FEEDS]}
 
 @app.get("/scrape")
-async def scrape_rss():
-    """Fetch and parse RSS feed from Onmanorama"""
+async def scrape_rss(source: Optional[str] = None):
+    """Fetch and parse RSS feeds. If source is specified, fetch only that feed."""
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get("https://www.onmanorama.com/kerala.feeds.onmrss.xml")
-            response.raise_for_status()
-            
-            # Parse RSS feed
-            feed = feedparser.parse(response.text)
-            
-            items = []
-            for entry in feed.entries:
-                # Extract publication date
-                pub_date = ""
-                if hasattr(entry, 'published'):
-                    pub_date = entry.published
-                elif hasattr(entry, 'pubDate'):
-                    pub_date = entry.pubDate
+        items = []
+        feeds_to_process = RSS_FEEDS
+        
+        # Filter by source if specified
+        if source:
+            feeds_to_process = [f for f in RSS_FEEDS if f["source"] == source]
+            if not feeds_to_process:
+                raise HTTPException(status_code=404, detail=f"RSS feed source '{source}' not found")
+        
+        # Fetch from all specified feeds
+        for feed_config in feeds_to_process:
+            try:
+                entries = await fetch_rss_feed(feed_config["url"])
                 
-                # Parse date to standard format
-                if pub_date:
-                    try:
-                        # Use feedparser's parsed date if available (most reliable)
-                        if hasattr(entry, 'published_parsed') and entry.published_parsed:
-                            pub_date_parsed = datetime(*entry.published_parsed[:6])
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                        elif hasattr(entry, 'pubDate_parsed') and entry.pubDate_parsed:
-                            pub_date_parsed = datetime(*entry.pubDate_parsed[:6])
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                        else:
-                            # Fallback: parse the string date
-                            pub_date_parsed = date_parser.parse(pub_date)
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                    except Exception:
-                        pub_date = datetime.now().strftime("%Y-%m-%d")
-                
-                item = RSSItem(
-                    title=entry.title,
-                    link=entry.link,
-                    pubDate=pub_date,
-                    description=entry.get("description", entry.get("summary", ""))
-                )
-                items.append(item)
+                for entry in entries:
+                    pub_date = parse_date_from_entry(entry)
+                    
+                    item = RSSItem(
+                        title=entry.title,
+                        link=entry.link,
+                        pubDate=pub_date,
+                        description=entry.get("description", entry.get("summary", ""))
+                    )
+                    items.append(item)
+                    
+            except Exception as e:
+                # Continue with other feeds if one fails
+                print(f"Error processing feed {feed_config['name']}: {str(e)}")
+                continue
+        
+        return {"items": items, "count": len(items), "sources": [f["source"] for f in feeds_to_process]}
             
-            return {"items": items, "count": len(items)}
-            
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch RSS feed: {str(e)}")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error parsing RSS feed: {str(e)}")
 
@@ -354,81 +370,91 @@ async def analyze_article(request: AnalyzeRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
+def parse_date_from_entry(entry) -> str:
+    """Extract and parse publication date from RSS entry"""
+    pub_date = ""
+    if hasattr(entry, 'published'):
+        pub_date = entry.published
+    elif hasattr(entry, 'pubDate'):
+        pub_date = entry.pubDate
+    
+    if pub_date:
+        try:
+            # Use feedparser's parsed date if available (most reliable)
+            if hasattr(entry, 'published_parsed') and entry.published_parsed:
+                pub_date_parsed = datetime(*entry.published_parsed[:6])
+                pub_date = pub_date_parsed.strftime("%Y-%m-%d")
+            elif hasattr(entry, 'pubDate_parsed') and entry.pubDate_parsed:
+                pub_date_parsed = datetime(*entry.pubDate_parsed[:6])
+                pub_date = pub_date_parsed.strftime("%Y-%m-%d")
+            else:
+                # Fallback: parse the string date
+                pub_date_parsed = date_parser.parse(pub_date)
+                pub_date = pub_date_parsed.strftime("%Y-%m-%d")
+        except Exception:
+            pub_date = datetime.now().strftime("%Y-%m-%d")
+    else:
+        pub_date = datetime.now().strftime("%Y-%m-%d")
+    
+    return pub_date
+
 @app.get("/news")
 async def get_news(category: Optional[str] = None):
-    """Get analyzed news items - both infrastructure and social issues"""
+    """Get analyzed news items - both infrastructure and social issues from multiple RSS feeds"""
     try:
-        # Scrape RSS feed
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get("https://www.onmanorama.com/kerala.feeds.onmrss.xml")
-            response.raise_for_status()
-            
-            feed = feedparser.parse(response.text)
-            
-            news_items = []
-            
-            for entry in feed.entries:
-                description = entry.get("description", entry.get("summary", ""))
+        news_items = []
+        
+        # Fetch from all RSS feeds
+        for feed_config in RSS_FEEDS:
+            try:
+                entries = await fetch_rss_feed(feed_config["url"])
                 
-                if not description:
-                    continue
-                
-                # Analyze article
-                try:
-                    analysis = await analyze_with_grok(description)
-                    # Ensure category is set (should be set by analyze_with_grok, but double-check)
-                    if "category" not in analysis:
-                        if analysis.get("severity") == "N/A":
-                            analysis["category"] = "social"
-                        else:
-                            analysis["category"] = "infrastructure"
-                except Exception as e:
-                    # Skip articles that fail analysis
-                    continue
-                
-                # Filter by category if specified
-                if category and analysis.get("category", "").lower() != category.lower():
-                    continue
-                
-                # Extract publication date
-                pub_date = ""
-                if hasattr(entry, 'published'):
-                    pub_date = entry.published
-                elif hasattr(entry, 'pubDate'):
-                    pub_date = entry.pubDate
-                
-                if pub_date:
+                for entry in entries:
+                    description = entry.get("description", entry.get("summary", ""))
+                    
+                    if not description:
+                        continue
+                    
+                    # Analyze article
                     try:
-                        # Use feedparser's parsed date if available (most reliable)
-                        if hasattr(entry, 'published_parsed') and entry.published_parsed:
-                            pub_date_parsed = datetime(*entry.published_parsed[:6])
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                        elif hasattr(entry, 'pubDate_parsed') and entry.pubDate_parsed:
-                            pub_date_parsed = datetime(*entry.pubDate_parsed[:6])
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                        else:
-                            # Fallback: parse the string date
-                            pub_date_parsed = date_parser.parse(pub_date)
-                            pub_date = pub_date_parsed.strftime("%Y-%m-%d")
-                    except Exception:
-                        pub_date = datetime.now().strftime("%Y-%m-%d")
-                
-                news_item = NewsItem(
-                    title=entry.title,
-                    summary=analysis["summary"],
-                    severity=analysis["severity"],
-                    location=analysis["location"],
-                    link=entry.link,
-                    pubDate=pub_date,
-                    category=analysis.get("category", "infrastructure")
-                )
-                
-                news_items.append(news_item)
+                        analysis = await analyze_with_grok(description)
+                        # Ensure category is set (should be set by analyze_with_grok, but double-check)
+                        if "category" not in analysis:
+                            if analysis.get("severity") == "N/A":
+                                analysis["category"] = "social"
+                            else:
+                                analysis["category"] = "infrastructure"
+                    except Exception as e:
+                        # Skip articles that fail analysis
+                        continue
+                    
+                    # Filter by category if specified
+                    if category and analysis.get("category", "").lower() != category.lower():
+                        continue
+                    
+                    # Extract publication date
+                    pub_date = parse_date_from_entry(entry)
+                    
+                    news_item = NewsItem(
+                        title=entry.title,
+                        summary=analysis["summary"],
+                        severity=analysis["severity"],
+                        location=analysis["location"],
+                        link=entry.link,
+                        pubDate=pub_date,
+                        category=analysis.get("category", "infrastructure"),
+                        source=feed_config["source"]
+                    )
+                    
+                    news_items.append(news_item)
+                    
+            except Exception as e:
+                # Continue with other feeds if one fails
+                print(f"Error processing feed {feed_config['name']}: {str(e)}")
+                continue
+        
+        return {"items": news_items, "count": len(news_items)}
             
-            return {"items": news_items, "count": len(news_items)}
-            
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch RSS feed: {str(e)}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error processing news: {str(e)}")
 
