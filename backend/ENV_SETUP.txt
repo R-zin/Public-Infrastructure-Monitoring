@@ -1,0 +1,13 @@
+Create a file named .env in this directory with the following content:
+
+OPENROUTER_API_KEY=your_openrouter_api_key_here
+
+Replace 'your_openrouter_api_key_here' with your actual OpenRouter API key.
+
+To get an API key:
+1. Visit https://openrouter.ai/
+2. Sign up or log in
+3. Go to the Keys section
+4. Create a new API key
+5. Copy and paste it into the .env file
+
