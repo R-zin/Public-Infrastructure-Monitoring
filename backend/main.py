@@ -16,7 +16,6 @@ load_dotenv()
 
 app = FastAPI(title="India News Monitoring API")
 
-# CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://localhost:5173"],
@@ -25,11 +24,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Cache storage (in production, use Redis or similar)
 cache = {}
 CACHE_FILE = os.path.join(os.path.dirname(__file__), "cache.json")
 
-# Load cache from file if it exists
 def load_cache():
     global cache
     if os.path.exists(CACHE_FILE):
@@ -39,15 +36,14 @@ def load_cache():
         except:
             cache = {}
 
-# Save cache to file
+
 def save_cache():
     with open(CACHE_FILE, 'w') as f:
         json.dump(cache, f, indent=2)
 
-# Initialize cache on startup
+
 load_cache()
 
-# RSS Feed URLs
 RSS_FEEDS = [
     {
         "url": "https://www.onmanorama.com/kerala.feeds.onmrss.xml",
@@ -61,7 +57,7 @@ RSS_FEEDS = [
     }
 ]
 
-# Models
+
 class NewsItem(BaseModel):
     title: str
     summary: str
@@ -69,8 +65,8 @@ class NewsItem(BaseModel):
     location: str
     link: str
     pubDate: str
-    category: str  # "infrastructure" or "social"
-    source: str  # RSS feed source name
+    category: str  
+    source: str  
 
 class RSSItem(BaseModel):
     title: str
@@ -85,14 +81,13 @@ class AnalyzeResponse(BaseModel):
     summary: str
     severity: str
     location: str
-    category: str  # "infrastructure" or "social"
+    category: str  
 
 def get_cache_key(text: str) -> str:
-    """Generate cache key from text"""
+    
     return hashlib.md5(text.encode()).hexdigest()
 
 async def fetch_rss_feed(feed_url: str) -> list:
-    """Fetch and parse an RSS feed, return list of entries"""
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(feed_url)
@@ -104,16 +99,12 @@ async def fetch_rss_feed(feed_url: str) -> list:
         return []
 
 def extract_json_from_text(text: str) -> dict:
-    """Extract JSON object from text, handling various formats"""
     text = text.strip()
     
-    # Try direct parsing first
     try:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    
-    # Remove markdown code blocks
     if text.startswith("```"):
         parts = text.split("```")
         if len(parts) >= 3:
@@ -124,7 +115,7 @@ def extract_json_from_text(text: str) -> dict:
                 text = text[5:]
             text = text.strip()
     
-    # Find JSON object boundaries
+    
     start_idx = text.find('{')
     if start_idx == -1:
         raise ValueError("No JSON object found in text")
@@ -156,11 +147,11 @@ async def analyze_with_grok(description: str) -> dict:
     """Analyze article description using Grok-Fast via OpenRouter"""
     cache_key = get_cache_key(description)
     
-    # Check cache first
+
     if cache_key in cache:
         return cache[cache_key]
     
-    # Prepare prompt
+    
     prompt = f"""Analyze the following news article from India (could be from Kerala, Delhi, Mumbai, or other cities) and classify it into one of two categories:
 
 1. INFRASTRUCTURE: Public infrastructure issues (roads, bridges, buildings, water supply, electricity, transportation, public facilities, etc.)
@@ -219,24 +210,24 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
             )
             response.raise_for_status()
             
-            # Log response for debugging
+           
             try:
                 data = response.json()
             except json.JSONDecodeError as e:
-                # Log the raw response if JSON parsing fails
+                
                 raise HTTPException(
                     status_code=500,
                     detail=f"Invalid JSON response from API. Status: {response.status_code}, Response: {response.text[:500]}"
                 )
             
-            # Check if response has the expected structure
+            
             if "choices" not in data or not data["choices"]:
                 raise HTTPException(
                     status_code=500,
                     detail=f"Unexpected API response format: {str(data)[:500]}"
                 )
             
-            # Extract response content
+           
             if "message" not in data["choices"][0] or "content" not in data["choices"][0]["message"]:
                 raise HTTPException(
                     status_code=500,
@@ -245,14 +236,14 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
             
             content = data["choices"][0]["message"]["content"]
             
-            # Check if content is empty
+            
             if not content or not content.strip():
                 raise HTTPException(
                     status_code=500,
                     detail="Empty response from AI model"
                 )
             
-            # Extract and parse JSON from response
+            
             try:
                 result = extract_json_from_text(content)
             except ValueError as e:
@@ -261,23 +252,23 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
                     detail=f"Failed to extract JSON from AI response: {str(e)}. Response content: {content[:300]}"
                 )
             
-            # Validate and cache result
+            
             if "summary" in result and "severity" in result and "location" in result and "category" in result:
-                # Ensure category is valid
+                
                 category = result.get("category", "").lower()
                 if category not in ["infrastructure", "social"]:
-                    # Try to infer category from severity or summary
+                    
                     if result.get("severity") == "N/A" or "not an infrastructure" in result.get("summary", "").lower():
                         result["category"] = "social"
                     else:
                         result["category"] = "infrastructure"
                 
-                # Cache all results
+                
                 cache[cache_key] = result
                 save_cache()
                 return result
             else:
-                # If category is missing, try to add it
+               
                 if "category" not in result:
                     if result.get("severity") == "N/A" or "not an infrastructure" in result.get("summary", "").lower():
                         result["category"] = "social"
@@ -289,7 +280,6 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
                 raise ValueError("Invalid response format")
                 
     except httpx.HTTPStatusError as e:
-        # Handle HTTP errors with more details
         error_detail = f"API request failed with status {e.response.status_code}"
         try:
             error_data = e.response.json()
@@ -301,7 +291,6 @@ Respond ONLY in valid JSON format (no markdown, no code blocks):
     except httpx.HTTPError as e:
         raise HTTPException(status_code=500, detail=f"API request failed: {str(e)}")
     except HTTPException:
-        # Re-raise HTTPExceptions as-is
         raise
     except json.JSONDecodeError as e:
         raise HTTPException(
@@ -320,18 +309,16 @@ async def root():
 
 @app.get("/scrape")
 async def scrape_rss(source: Optional[str] = None):
-    """Fetch and parse RSS feeds. If source is specified, fetch only that feed."""
+    
     try:
         items = []
         feeds_to_process = RSS_FEEDS
-        
-        # Filter by source if specified
         if source:
             feeds_to_process = [f for f in RSS_FEEDS if f["source"] == source]
             if not feeds_to_process:
                 raise HTTPException(status_code=404, detail=f"RSS feed source '{source}' not found")
         
-        # Fetch from all specified feeds
+        
         for feed_config in feeds_to_process:
             try:
                 entries = await fetch_rss_feed(feed_config["url"])
@@ -348,7 +335,7 @@ async def scrape_rss(source: Optional[str] = None):
                     items.append(item)
                     
             except Exception as e:
-                # Continue with other feeds if one fails
+                
                 print(f"Error processing feed {feed_config['name']}: {str(e)}")
                 continue
         
@@ -361,7 +348,7 @@ async def scrape_rss(source: Optional[str] = None):
 
 @app.post("/analyze")
 async def analyze_article(request: AnalyzeRequest):
-    """Analyze article description using Grok-Fast"""
+    
     try:
         result = await analyze_with_grok(request.description)
         return AnalyzeResponse(**result)
@@ -380,7 +367,7 @@ def parse_date_from_entry(entry) -> str:
     
     if pub_date:
         try:
-            # Use feedparser's parsed date if available (most reliable)
+            
             if hasattr(entry, 'published_parsed') and entry.published_parsed:
                 pub_date_parsed = datetime(*entry.published_parsed[:6])
                 pub_date = pub_date_parsed.strftime("%Y-%m-%d")
@@ -388,7 +375,7 @@ def parse_date_from_entry(entry) -> str:
                 pub_date_parsed = datetime(*entry.pubDate_parsed[:6])
                 pub_date = pub_date_parsed.strftime("%Y-%m-%d")
             else:
-                # Fallback: parse the string date
+                
                 pub_date_parsed = date_parser.parse(pub_date)
                 pub_date = pub_date_parsed.strftime("%Y-%m-%d")
         except Exception:
@@ -400,11 +387,11 @@ def parse_date_from_entry(entry) -> str:
 
 @app.get("/news")
 async def get_news(category: Optional[str] = None):
-    """Get analyzed news items - both infrastructure and social issues from multiple RSS feeds"""
+    
     try:
         news_items = []
         
-        # Fetch from all RSS feeds
+        
         for feed_config in RSS_FEEDS:
             try:
                 entries = await fetch_rss_feed(feed_config["url"])
@@ -415,24 +402,24 @@ async def get_news(category: Optional[str] = None):
                     if not description:
                         continue
                     
-                    # Analyze article
+                    
                     try:
                         analysis = await analyze_with_grok(description)
-                        # Ensure category is set (should be set by analyze_with_grok, but double-check)
+                        
                         if "category" not in analysis:
                             if analysis.get("severity") == "N/A":
                                 analysis["category"] = "social"
                             else:
                                 analysis["category"] = "infrastructure"
                     except Exception as e:
-                        # Skip articles that fail analysis
+                        
                         continue
                     
-                    # Filter by category if specified
+                    
                     if category and analysis.get("category", "").lower() != category.lower():
                         continue
                     
-                    # Extract publication date
+                    
                     pub_date = parse_date_from_entry(entry)
                     
                     news_item = NewsItem(
@@ -449,7 +436,7 @@ async def get_news(category: Optional[str] = None):
                     news_items.append(news_item)
                     
             except Exception as e:
-                # Continue with other feeds if one fails
+            
                 print(f"Error processing feed {feed_config['name']}: {str(e)}")
                 continue
         
