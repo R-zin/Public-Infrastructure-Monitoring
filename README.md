@@ -4,14 +4,14 @@ A web application that monitors public infrastructure issues in Kerala by analyz
 
 ## Features
 
-- 📰 **RSS Feed Scraping**: Automatically fetches news from Onmanorama RSS feed
-- 🤖 **AI Analysis**: Uses Grok-Fast (via OpenRouter API) to analyze articles and extract:
+-  **RSS Feed Scraping**: Automatically fetches news from Onmanorama RSS feed and NDTV.
+-  **AI Analysis**: Uses Grok-Fast (via OpenRouter API) to analyze articles and extract:
   - Summary of the issue
   - Severity level (Low, Medium, High)
   - Location (district, city, or area)
-- 💾 **Caching**: Reduces API calls by caching analysis results
-- 🎨 **Modern UI**: Beautiful React frontend with filtering and severity indicators
-- ⚡ **FastAPI Backend**: High-performance async backend
+- **Caching**: Reduces API calls by caching analysis results
+- **Modern UI**: Beautiful React frontend with filtering and severity indicators
+-  **FastAPI Backend**: High-performance async backend
 
 ## Project Structure
 
