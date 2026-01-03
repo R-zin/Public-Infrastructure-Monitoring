@@ -144,7 +144,7 @@ def extract_json_from_text(text: str) -> dict:
         raise ValueError(f"Invalid JSON: {str(e)}")
 
 async def analyze_with_grok(description: str) -> dict:
-    """Analyze article description using Grok-Fast via OpenRouter"""
+
     cache_key = get_cache_key(description)
     
 
@@ -358,7 +358,6 @@ async def analyze_article(request: AnalyzeRequest):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 def parse_date_from_entry(entry) -> str:
-    """Extract and parse publication date from RSS entry"""
     pub_date = ""
     if hasattr(entry, 'published'):
         pub_date = entry.published
